@@ -3,19 +3,24 @@ package ru.urfu.tasktracker;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 import ru.urfu.tasktracker.service.TrackerService;
+import ru.urfu.tasktracker.service.ProjectRanking;
 import java.util.List;
 
 @Component
 public class DemoRunner implements CommandLineRunner {
     private final TrackerService service;
 
-    public DemoRunner(TrackerService service) {
+    private final ProjectRanking ranking;
+
+    public DemoRunner(TrackerService service, ProjectRanking ranking) {
         this.service = service;
+        this.ranking = ranking;
     }
 
     @Override
     public void run(String... args) {
         service.createDemoData();
+        ranking.rebuild();
         Long projectId = service.firstProjectId();
 
         print("1. Связи 1:N и 1:1", service.describeProjects());

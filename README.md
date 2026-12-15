@@ -1,110 +1,106 @@
 # Трекер задач
 
-Домашнее задание по базам данных. Тема 14.
+Базы данных, ДЗ 2. Тема 14.
 
-Приложение хранит сотрудников, проекты, задачи и сведения о репозиториях. Сотрудник участвует в нескольких проектах, а проект может иметь несколько участников. В участии записаны роль сотрудника и дата включения в проект.
+PostgreSQL хранит проекты, задачи, сотрудников, участие в проектах и сведения о репозиториях. Redis хранит карточки проектов на 60 секунд, число просмотров за час и рейтинг проектов по числу задач.
 
-Используются Java 17, Spring Boot 3.5.16, Spring Data JPA, Hibernate и PostgreSQL 16. Демонстрация выполнена через консольный `DemoRunner`.
+## Запуск
 
-## Запуск из IntelliJ IDEA
-
-Нужен запущенный Docker Desktop с Linux-контейнерами. Открыть `pom.xml` как Maven-проект и выбрать JDK 17 или новее. Из папки проекта запустить PostgreSQL:
+В папке проекта выполнить в PowerShell с запущенным Docker Desktop
 
 ```powershell
-docker compose up -d db
+docker compose up -d --build
+docker compose logs -f app
 ```
 
-Запустить `TaskTrackerApplication`. Приложение создаст таблицы, заполнит их примерами, выведет результаты запросов и завершится. Адрес БД для локального запуска: `localhost:55432`, база `task_tracker`, пользователь `student`, пароль `student`. Это локальные учебные настройки. Если порт занят, изменить его в `compose.yaml` и адрес в `application.yml`.
+После строки «Демонстрация завершена.» приложение продолжает принимать запросы. В первом терминале оставить логи с SQL, во втором выполнять команды ниже. При первом запуске создаются проекты «Сайт» с тремя задачами и «Бот» с двумя. Повторный запуск сохраняет изменения в PostgreSQL.
 
-При установленном Maven приложение также можно запустить командой:
+Если нужно запустить Java отдельно, выполнить `docker compose up -d db redis` и запустить `TaskTrackerApplication` с JDK 17+ в IntelliJ IDEA. Локальные порты PostgreSQL и Redis - 55433 и 56379.
+
+## Карточка проекта и просмотры
+
+На новой базе у проекта «Сайт» идентификатор 1. Идентификаторы можно посмотреть через `GET /projects/top`. Для проверки кэша выполнить запросы подряд в течение минуты. Если карточку уже открывали, сначала дождаться истечения её TTL.
 
 ```powershell
-mvn spring-boot:run
+curl.exe -s http://localhost:18080/projects/1
+curl.exe -s http://localhost:18080/projects/1
+docker compose exec redis redis-cli EXISTS projects::1
+docker compose exec redis redis-cli TTL projects::1
+docker compose exec redis redis-cli GET views:project:1
+docker compose exec redis redis-cli TTL views:project:1
 ```
 
-## Запуск приложения через Docker
+Оба запроса возвращают одну карточку. В кэш попадает DTO с полями `id`, `name` и `taskCount`. Каждый успешный GET увеличивает счётчик через INCR, включая попадания в кэш. Первый просмотр открывает окно на 3600 секунд. Остальные просмотры не продлевают его. После истечения срока отсчёт начинается заново.
 
-Нужен запущенный Docker Desktop с Linux-контейнерами. Команды выполняются из папки проекта.
+## Рейтинг и изменение данных
 
 ```powershell
-docker compose up -d db
-docker compose run --build --rm app
+curl.exe -s "http://localhost:18080/projects/top?limit=2"
+curl.exe -s http://localhost:18080/projects/1/rank
+docker compose exec redis redis-cli ZREVRANGE ranking:projects 0 1 WITHSCORES
+docker compose exec redis redis-cli ZREVRANK ranking:projects 1
 ```
 
-При первом запуске Docker скачает образы и Maven-зависимости. Hibernate создаст таблицы, сервис сохранит примеры данных, затем приложение выведет результаты запросов и завершится. Контейнер приложения удаляется после завершения, данные PostgreSQL остаются в томе.
+В Sorted Set лежат только идентификаторы проектов и количество задач. Названия читаются из PostgreSQL. Первый проект получает индекс 0 в Redis и место 1 в REST.
 
-Для повторной демонстрации:
+Добавить задачу в первый проект и сразу проверить кэш и рейтинг
 
 ```powershell
-docker compose run --rm app
+curl.exe -s -X POST "http://localhost:18080/projects/1/tasks?title=CheckLogin"
+docker compose exec redis redis-cli TTL projects::1
+curl.exe -s http://localhost:18080/projects/1
+docker compose exec redis redis-cli TTL projects::1
+curl.exe -s http://localhost:18080/projects/1/rank
+docker compose exec redis redis-cli ZREVRANGE ranking:projects 0 1 WITHSCORES
 ```
 
-Данные повторно не добавляются, если в БД уже есть проекты. Ожидаемые результаты ниже относятся к исходным демонстрационным данным.
+POST возвращает идентификатор задачи. Каждый повтор создаёт ещё одну задачу со статусом TODO. После успешной транзакции ZINCRBY увеличивает балл на единицу. Аннотация `@CacheEvict` сбрасывает карточку. Значение TTL -2 означает, что ключа нет.
 
-Остановка БД с сохранением данных:
+## Результат проверки на новой базе
 
-```powershell
-docker compose stop
-```
-
-## Схема данных
-
-| Таблица | Основные поля | Связи |
+| Запрос | SELECT в логе | Результат |
 | --- | --- | --- |
-| `employees` | `id`, `name` | Сотрудник в записях участия |
-| `projects` | `id`, `name`, `repository_id` | Один репозиторий, несколько задач |
-| `repositories` | `id`, `url` | Репозиторий одного проекта |
-| `tasks` | `id`, `title`, `status`, `project_id` | Задача относится к проекту |
-| `participations` | `id`, `employee_id`, `project_id`, `role`, `joined_at` | Связка сотрудника и проекта |
+| Первый GET /projects/1 | 2 | Сайт, 3 задачи |
+| Второй GET /projects/1 | 0 | Та же карточка, TTL 59 с, просмотров 2, TTL счётчика 3598 с |
+| POST /projects/1/tasks?title=CheckLogin | 1 и затем INSERT | Создана задача 6, TTL карточки -2 |
+| Следующий GET /projects/1 | 2 | Сайт, 4 задачи, TTL 60 с |
 
-В `Task.project` находится владеющая сторона связи 1:N с `@ManyToOne` и `@JoinColumn`. Обратная сторона `Project.tasks` использует `@OneToMany(mappedBy = "project")`. Метод `Project.addTask` заполняет обе стороны.
+В логе первого GET и GET после изменения Hibernate выполнил одинаковые запросы. Между первым и вторым ответом новых строк SQL не появилось.
 
-Связь N:M реализована через `Participation` с двумя `@ManyToOne`. Пара сотрудник-проект уникальна. Связь 1:1 задана в `Project.repository` через `@OneToOne`, внешний ключ `repository_id` уникален. URL репозиториев являются учебными данными, обращения к ним нет.
-
-## Проверка задания
-
-| Пункт | Где реализован | Как проверить |
-| --- | --- | --- |
-| Пять сущностей | Пакет `entity` | В БД пять таблиц |
-| Двусторонняя 1:N | `Project.tasks`, `Task.project` | Раздел 1: у сайта 3 задачи, у бота 2 |
-| N:M с атрибутами связки | `Participation` | Раздел 2: три участия с ролями и датами |
-| 1:1 | `Project.repository` | Раздел 1: отдельный URL у каждого проекта |
-| `JpaRepository` для каждой сущности | Пакет `repository` | Пять интерфейсов репозиториев |
-| Запрос из имени метода | `TaskRepository.findByStatusOrderById` | Раздел 3: две задачи TODO |
-| Native SQL | `TaskRepository.findByProjectIdSql` | Раздел 4: три задачи сайта |
-| JPQL | `ProjectRepository.findProjectsByEmployeeName` | Раздел 5: проекты Сайт и Бот |
-| Транзакции в сервисе | `TrackerService`, `@Transactional` | Заполнение выполняется одной транзакцией, чтение через `readOnly = true` |
-| Criteria API | `TrackerService.filterTasks` | Разделы 6-11, результаты ниже |
-| Запускаемая демонстрация | `DemoRunner` | В конце выводится `Демонстрация завершена.` |
-
-## Проверка динамических фильтров
-
-| Раздел вывода | Параметры | Количество задач |
-| --- | --- | --- |
-| 6 | Все параметры `null` | 5 |
-| 7 | Статус TODO | 2 |
-| 8 | Статус TODO и проект Сайт | 1 |
-| 9 | Название содержит `главную`, статус TODO и проект Сайт | 1 |
-| 10 | Название из пробелов, пустой статус, проект `null` | 5 |
-| 11 | Несуществующее название | 0 |
-
-В `filterTasks` условия добавляются только для заполненных параметров. Поиск названия учитывает регистр. Статусы примеров: `TODO`, `IN_PROGRESS`, `DONE`.
-
-Посмотреть таблицы напрямую:
-
-```powershell
-docker compose exec db psql -U student -d task_tracker -c "\dt"
-docker compose exec db psql -U student -d task_tracker -c "SELECT * FROM participations ORDER BY id;"
+```sql
+select p1_0.id,p1_0.name,p1_0.repository_id from projects p1_0 where p1_0.id=?
+select t1_0.project_id,t1_0.id,t1_0.status,t1_0.title from tasks t1_0 where t1_0.project_id=?
 ```
 
-Для просмотра SQL Hibernate при демонстрации:
+До добавления задачи рейтинг содержал пары (1, 3) и (2, 2), после добавления - (1, 4) и (2, 2). Время жизни зависит от паузы между командами.
+
+## Восстановление рейтинга
+
+При запуске приложение заново считает задачи каждого проекта в PostgreSQL и записывает баллы через ZADD. Для проверки на учебном стенде задать рейтингу срок жизни в одну секунду. После истечения срока EXISTS вернёт 0. Перезапустить приложение и сравнить результат с SQL.
 
 ```powershell
-docker compose run --rm -e SPRING_JPA_SHOW_SQL=true app
+docker compose exec redis redis-cli EXPIRE ranking:projects 1
+Start-Sleep -Seconds 2
+docker compose exec redis redis-cli EXISTS ranking:projects
+docker compose restart app
+docker compose logs -f app
 ```
 
-В проекте выполнена обязательная часть задания. Схемой управляет `ddl-auto: update`. Веб-интерфейс, авторизация и интеграция с Git-хостингом не предусмотрены.
+После завершения демонстрации во втором терминале
 
-## Проверка перед сдачей
+```powershell
+docker compose exec db psql -U student -d task_tracker -c "SELECT p.id, p.name, count(t.id) FROM projects p LEFT JOIN tasks t ON t.project_id = p.id GROUP BY p.id ORDER BY count(t.id) DESC;"
+curl.exe -s "http://localhost:18080/projects/top?limit=2"
+```
 
-Локально проверены Maven-сборка, запуск приложения с PostgreSQL в Docker, результаты всех 11 разделов демонстрации и повторный запуск без дублирования данных. Для проверенного варианта запуска использовать IntelliJ IDEA или локальный Maven с БД в Docker.
+## Самопроверка
+
+| Пункт | Класс или файл | Метод или настройка |
+| --- | --- | --- |
+| 1. Подключение | compose.yaml, application.yml, TaskTrackerApplication | redis:7.4.2-alpine, @EnableCaching |
+| 2. Кэш DTO | ProjectService | getCard, addTask, ProjectCard |
+| 3. Счётчик | ProjectController | getProject |
+| 4. Рейтинг | ProjectRanking | rebuild, onTaskAdded, top, rank |
+| 5. Демонстрация | DemoRunner, ProjectController | run, getProject, addTask, top, rank |
+
+Остановить проект с сохранением данных PostgreSQL можно командой `docker compose stop`.

@@ -2,10 +2,16 @@ spring:
   application:
     name: task-tracker
   main:
-    web-application-type: none
     banner-mode: "off"
+  cache:
+    type: redis
+    redis:
+      time-to-live: 60s
+  data:
+    redis:
+      port: 56379
   datasource:
-    url: jdbc:postgresql://localhost:55432/task_tracker
+    url: jdbc:postgresql://localhost:55433/task_tracker
     username: student
     password: student
   jpa:
@@ -16,3 +22,7 @@ spring:
 logging:
   level:
     root: WARN
+    org.hibernate.SQL: DEBUG
+
+server:
+  port: 18080
